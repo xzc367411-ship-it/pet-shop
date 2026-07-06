@@ -42,6 +42,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -98,6 +99,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     private static final String REDIS_REQUEST_ID_PREFIX = "order:requestId:";
     private static final String REDIS_ORDER_NO_SEQ = "order:no:seq:";
     private static final int REQUEST_ID_TTL_MINUTES = 30;
+    private static final String KEY_TOTAL_AMOUNT = "totalAmount";
+    private static final String KEY_DISCOUNT_AMOUNT = "discountAmount";
+    private static final String KEY_PAY_AMOUNT = "payAmount";
+    private static final String KEY_COUPON_ID = "couponId";
+    private static final String KEY_STATUS = "status";
 
     // ==================== 结算预览 ====================
 
@@ -147,8 +153,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             }
             Coupon coupon = couponMapper.selectById(userCoupon.getCouponId());
             if (coupon != null && coupon.getStatus() == 1
-                    && !LocalDateTime.now().isBefore(coupon.getStartTime())
-                    && !LocalDateTime.now().isAfter(coupon.getEndTime())) {
+                    && !LocalDateTime.now(ZoneId.systemDefault()).isBefore(coupon.getStartTime())
+                    && !LocalDateTime.now(ZoneId.systemDefault()).isAfter(coupon.getEndTime())) {
                 // 【核心规则】：优惠券的“满减门槛”是按商品的【原价总额】来算的（为了让用户更容易凑单），但减掉的钱（若是折扣券）是基于【会员折后价】来算的，双重优惠不叠加。
                 if (totalAmount.compareTo(coupon.getThreshold()) >= 0) {
                     if (coupon.getType() == 1) {
@@ -172,12 +178,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         if (payAmount.compareTo(BigDecimal.ZERO) < 0) payAmount = BigDecimal.ZERO;
 
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("totalAmount", totalAmount);
-        result.put("discountAmount", discountAmount);
+        result.put(KEY_TOTAL_AMOUNT, totalAmount);
+        result.put(KEY_DISCOUNT_AMOUNT, discountAmount);
         result.put("memberDiscount", memberDiscount);
         result.put("couponDiscount", couponDiscount);
-        result.put("payAmount", payAmount);
-        result.put("couponId", effectiveUserCouponId);
+        result.put(KEY_PAY_AMOUNT, payAmount);
+        result.put(KEY_COUPON_ID, effectiveUserCouponId);
         result.put("addressId", addressId);
         return result;
     }
@@ -211,36 +217,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         Long validAddressId = validateAddressId(addressId, userId);
         Address address = addressMapper.selectById(validAddressId);
 
-        // 2) 第二步：【非常关键的核对】挨个检查你想买的商品状态、价格对不对，并且提前检查【库存够不够】。这里如果库存不够就会直接拦截，必须在后续复杂的算账之前做完。
-        List<ItemLine> itemLines = new ArrayList<>();
-        for (Map<String, Object> item : items) {
-            Long productId = toLong(item.get("productId"));
-            Long skuId = toLong(item.get("skuId"));
-            int qty = toInt(item.get("quantity"), 1);
-            if (qty <= 0) throw new BusinessException("购买数量必须大于0");
-
-            Product product = getValidProduct(productId);
-            if (product.getShopId() == null) throw new BusinessException("商品未绑定店铺");
-
-            BigDecimal price;
-            int availableStock;
-            String specName = "";
-            if (skuId != null && skuId != 0) {
-                ProductSku sku = getValidSku(skuId, productId);
-                price = sku.getPrice();
-                availableStock = sku.getStock() == null ? 0 : sku.getStock();
-                specName = sku.getSpecName() != null ? sku.getSpecName() : "";
-            } else {
-                price = product.getPrice();
-                availableStock = product.getStock() == null ? 0 : product.getStock();
-            }
-            if (price == null) throw new BusinessException("商品价格异常");
-            if (availableStock < qty) {
-                throw new BusinessException(product.getName() + " 库存不足（剩余 " + availableStock + "）");
-            }
-
-            itemLines.add(new ItemLine(product, skuId, price, qty, product.getShopId(), specName));
-        }
+        // 2) 第二步：【非常关键的核对】挨个检查你想买的商品状态、价格对不对，并且提前检查【库存够不够】
+        List<ItemLine> itemLines = buildItemLines(items);
 
         // 3) 第三步：【跨店购物车拆单核心逻辑】。由于是平台模式，用户勾选的商品可能属于不同的商家。所以我们按 shopId 把商品分门别类，一会儿要生成多个独立的子订单。
         Map<Long, List<ItemLine>> grouped = itemLines.stream()
@@ -265,8 +243,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             if (userCoupon.getStatus() != null && userCoupon.getStatus() != 0) throw new BusinessException("优惠券已使用或已过期");
             Coupon coupon = couponMapper.selectById(userCoupon.getCouponId());
             if (coupon == null || coupon.getStatus() != 1
-                    || LocalDateTime.now().isBefore(coupon.getStartTime())
-                    || LocalDateTime.now().isAfter(coupon.getEndTime())) {
+                    || LocalDateTime.now(ZoneId.systemDefault()).isBefore(coupon.getStartTime())
+                    || LocalDateTime.now(ZoneId.systemDefault()).isAfter(coupon.getEndTime())) {
                 throw new BusinessException("优惠券不在有效期");
             }
             // 再次校验规则：门槛按原价算，折扣基于会员折后价
@@ -284,7 +262,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                     .eq(UserCoupon::getId, userCouponId)
                     .eq(UserCoupon::getStatus, 0)
                     .set(UserCoupon::getStatus, 1)
-                    .set(UserCoupon::getUsedTime, LocalDateTime.now()));
+                    .set(UserCoupon::getUsedTime, LocalDateTime.now(ZoneId.systemDefault())));
             if (rows != 1) {
                 throw new BusinessException("优惠券已被使用");
             }
@@ -505,7 +483,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 .eq(Order::getStatus, 0)
                 .set(Order::getStatus, 1)
                 .set(Order::getPayType, payType != null ? payType : 1)
-                .set(Order::getPayTime, LocalDateTime.now()));
+                .set(Order::getPayTime, LocalDateTime.now(ZoneId.systemDefault())));
         if (paidRows != 1) {
             throw new BusinessException("订单状态不允许支付（可能已支付或已取消）");
         }
@@ -586,7 +564,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                     .eq(Order::getStatus, 0)
                     .set(Order::getStatus, 1)
                     .set(Order::getPayType, payType != null ? payType : 1)
-                    .set(Order::getPayTime, LocalDateTime.now()));
+                    .set(Order::getPayTime, LocalDateTime.now(ZoneId.systemDefault())));
             if (paidRows != 1) {
                 throw new BusinessException("订单状态不允许支付（id=" + order.getId() + "，可能已支付或已取消）");
             }
@@ -670,7 +648,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         int from = order.getStatus();
         OrderStatus.checkTransition(from, 2);
         order.setStatus(2);
-        order.setShipTime(LocalDateTime.now());
+        order.setShipTime(LocalDateTime.now(ZoneId.systemDefault()));
         if (courierCompany != null) order.setCourierCompany(courierCompany);
         if (trackingNumber != null) order.setTrackingNumber(trackingNumber);
         this.updateById(order);
@@ -689,7 +667,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         int from = order.getStatus();
         OrderStatus.checkTransition(from, 3);
         order.setStatus(3);
-        order.setReceiveTime(LocalDateTime.now());
+        order.setReceiveTime(LocalDateTime.now(ZoneId.systemDefault()));
         this.updateById(order);
         saveStatusLog(order.getId(), from, 3, userId, "USER", "用户确认收货");
 
@@ -733,7 +711,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     @Override
     @Transactional
     public int cancelTimeoutOrders(int timeoutMinutes) {
-        LocalDateTime deadline = LocalDateTime.now().minusMinutes(timeoutMinutes);
+        LocalDateTime deadline = LocalDateTime.now(ZoneId.systemDefault()).minusMinutes(timeoutMinutes);
         // 待支付(0) 且创建时间早于截止点的订单（MQ 漏网单的兜底扫描）
         List<Order> expired = this.list(new LambdaQueryWrapper<Order>()
                 .eq(Order::getStatus, 0)
@@ -786,11 +764,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             vo.put("shopId", order.getShopId());
             Shop shop = shopMapper.selectById(order.getShopId());
             vo.put("shopName", shop != null ? shop.getName() : "");
-            vo.put("totalAmount", order.getTotalAmount());
-            vo.put("discountAmount", order.getDiscountAmount());
-            vo.put("payAmount", order.getPayAmount());
-            vo.put("couponId", order.getCouponId());
-            vo.put("status", order.getStatus());
+            vo.put(KEY_TOTAL_AMOUNT, order.getTotalAmount());
+            vo.put(KEY_DISCOUNT_AMOUNT, order.getDiscountAmount());
+            vo.put(KEY_PAY_AMOUNT, order.getPayAmount());
+            vo.put(KEY_COUPON_ID, order.getCouponId());
+            vo.put(KEY_STATUS, order.getStatus());
             vo.put("statusName", OrderStatus.of(order.getStatus()) != null
                     ? OrderStatus.of(order.getStatus()).getDesc() : "未知");
             vo.put("payType", order.getPayType());
@@ -833,11 +811,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         // 查店铺名称
         Shop shop = shopMapper.selectById(order.getShopId());
         vo.put("shopName", shop != null ? shop.getName() : "");
-        vo.put("totalAmount", order.getTotalAmount());
-        vo.put("discountAmount", order.getDiscountAmount());
-        vo.put("payAmount", order.getPayAmount());
-        vo.put("couponId", order.getCouponId());
-        vo.put("status", order.getStatus());
+        vo.put(KEY_TOTAL_AMOUNT, order.getTotalAmount());
+        vo.put(KEY_DISCOUNT_AMOUNT, order.getDiscountAmount());
+        vo.put(KEY_PAY_AMOUNT, order.getPayAmount());
+        vo.put(KEY_COUPON_ID, order.getCouponId());
+        vo.put(KEY_STATUS, order.getStatus());
         vo.put("statusName", OrderStatus.of(order.getStatus()) != null
                 ? OrderStatus.of(order.getStatus()).getDesc() : "未知");
         vo.put("payType", order.getPayType());
@@ -879,7 +857,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         Map<String, Object> rf = new LinkedHashMap<>();
         rf.put("id", refund.getId());
         rf.put("refundNo", refund.getRefundNo());
-        rf.put("status", refund.getStatus());
+        rf.put(KEY_STATUS, refund.getStatus());
         rf.put("refundType", refund.getRefundType());
         rf.put("received", refund.getReceived());
         rf.put("amount", refund.getAmount());
@@ -897,6 +875,39 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         long timestampSuffix = System.currentTimeMillis() % 10000000L;
         int randomDigits = java.util.concurrent.ThreadLocalRandom.current().nextInt(1000);
         return "ORD" + datePrefix + String.format("%07d", timestampSuffix) + String.format("%03d", randomDigits);
+    }
+
+    /** 构建订单商品明细行，同时校验商品状态、价格和库存 */
+    private List<ItemLine> buildItemLines(List<Map<String, Object>> items) {
+        List<ItemLine> itemLines = new ArrayList<>();
+        for (Map<String, Object> item : items) {
+            Long productId = toLong(item.get("productId"));
+            Long skuId = toLong(item.get("skuId"));
+            int qty = toInt(item.get("quantity"), 1);
+            if (qty <= 0) throw new BusinessException("购买数量必须大于0");
+
+            Product product = getValidProduct(productId);
+            if (product.getShopId() == null) throw new BusinessException("商品未绑定店铺");
+
+            BigDecimal price;
+            int availableStock;
+            String specName = "";
+            if (skuId != null && skuId != 0) {
+                ProductSku sku = getValidSku(skuId, productId);
+                price = sku.getPrice();
+                availableStock = sku.getStock() == null ? 0 : sku.getStock();
+                specName = sku.getSpecName() != null ? sku.getSpecName() : "";
+            } else {
+                price = product.getPrice();
+                availableStock = product.getStock() == null ? 0 : product.getStock();
+            }
+            if (price == null) throw new BusinessException("商品价格异常");
+            if (availableStock < qty) {
+                throw new BusinessException(product.getName() + " 库存不足（剩余 " + availableStock + "）");
+            }
+            itemLines.add(new ItemLine(product, skuId, price, qty, product.getShopId(), specName));
+        }
+        return itemLines;
     }
 
     /** 校验商品存在且在架 */

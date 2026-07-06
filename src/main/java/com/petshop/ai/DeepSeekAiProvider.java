@@ -48,6 +48,8 @@ public class DeepSeekAiProvider implements AiProvider {
     @Value("${ai.deepseek.timeout:30000}")
     private int timeout;
 
+    private static final String KEY_CONTENT = "content";
+
     private String apiUrl;
     private final RestTemplate restTemplate;
 
@@ -83,8 +85,8 @@ public class DeepSeekAiProvider implements AiProvider {
             Map<String, Object> body = Map.of(
                 "model", model,
                 "messages", List.of(
-                    Map.of("role", "system", "content", sysPrompt),
-                    Map.of("role", "user", "content", question)
+                    Map.of("role", "system", KEY_CONTENT, sysPrompt),
+                    Map.of("role", "user", KEY_CONTENT, question)
                 ),
                 "temperature", 0.7,
                 "max_tokens", 1000
@@ -132,8 +134,8 @@ public class DeepSeekAiProvider implements AiProvider {
             Map<String, Object> bodyMap = Map.of(
                 "model", model,
                 "messages", List.of(
-                    Map.of("role", "system", "content", sysPrompt),
-                    Map.of("role", "user", "content", question)
+                    Map.of("role", "system", KEY_CONTENT, sysPrompt),
+                    Map.of("role", "user", KEY_CONTENT, question)
                 ),
                 "temperature", 0.7,
                 "max_tokens", 1000,
@@ -177,35 +179,38 @@ public class DeepSeekAiProvider implements AiProvider {
                         if (data.isEmpty()) {
                             continue;
                         }
-                        try {
-                            com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(data);
-                            com.fasterxml.jackson.databind.JsonNode choices = root.path("choices");
-                            if (choices.isArray() && choices.size() > 0) {
-                                com.fasterxml.jackson.databind.JsonNode delta = choices.get(0).path("delta");
-                                
-                                // 处理正文内容
-                                if (delta.has("content")) {
-                                    onMessage.accept(delta.get("content").asText());
-                                }
-                                // 处理思考过程（DeepSeek 可能会有 reasoning_content）
-                                else if (delta.has("reasoning_content")) {
-                                    // 我们也可以将思考过程推给前端，或者暂时忽略。
-                                    // 这里为了不让前端干等，把思考过程也输出（可以加个括号标识）
-                                    // onMessage.accept(delta.get("reasoning_content").asText());
-                                }
-                            }
-                        } catch (Exception ex) {
-                            log.error("解析 SSE 数据行失败: {}", line, ex);
-                        }
+                        parseAndDispatchSseData(data, mapper, onMessage);
                     }
                 }
             }
 
             onComplete.run();
 
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("DeepSeek API 流式调用被中断", e);
+            onError.accept(e);
         } catch (Exception e) {
             log.error("DeepSeek API 流式调用异常", e);
             onError.accept(e);
+        }
+    }
+
+    /** 解析单行 SSE data 并分发 content 到 onMessage 回调 */
+    private void parseAndDispatchSseData(String data, ObjectMapper mapper,
+                                         java.util.function.Consumer<String> onMessage) {
+        try {
+            com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(data);
+            com.fasterxml.jackson.databind.JsonNode choices = root.path("choices");
+            if (choices.isArray() && choices.size() > 0) {
+                com.fasterxml.jackson.databind.JsonNode delta = choices.get(0).path("delta");
+                if (delta.has(KEY_CONTENT)) {
+                    onMessage.accept(delta.get(KEY_CONTENT).asText());
+                }
+                // 思考过程（reasoning_content）暂不推送前端
+            }
+        } catch (Exception ex) {
+            log.error("解析 SSE 数据行失败: {}", data, ex);
         }
     }
 

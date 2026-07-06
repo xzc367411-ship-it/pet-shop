@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,7 +36,7 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 
     @Override
     public List<Coupon> listAvailable() {
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(ZoneId.systemDefault());
         LambdaQueryWrapper<Coupon> queryWrapper = new LambdaQueryWrapper<>();
         // 查询条件：1) 状态为上架(1) 2) 当前时间在活动的开始和结束时间之间 3) 剩余库存大于 0
         queryWrapper.eq(Coupon::getStatus, 1)
@@ -58,7 +59,7 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
         }
         
         // 校验领取时间是否在优惠券规定的有效期内
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(ZoneId.systemDefault());
         if (now.isBefore(coupon.getStartTime()) || now.isAfter(coupon.getEndTime())) {
             throw new BusinessException("当前不在优惠券的领取有效期内");
         }
@@ -158,10 +159,9 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
             throw new BusinessException("发行总量最大不能超过 100,000 张");
         }
         // 如果是折扣券(type=2)，折扣率不能超过 0.99 (即 9.9 折)
-        if (coupon.getType() != null && coupon.getType() == 2) {
-            if (coupon.getAmount() == null || coupon.getAmount().compareTo(new java.math.BigDecimal("0.99")) > 0) {
-                throw new BusinessException("折扣率不能大于 0.99");
-            }
+        if (coupon.getType() != null && coupon.getType() == 2
+                && (coupon.getAmount() == null || coupon.getAmount().compareTo(new java.math.BigDecimal("0.99")) > 0)) {
+            throw new BusinessException("折扣率不能大于 0.99");
         }
         coupon.setId(null);
         // 新建优惠券时，初始的剩余库存(remain)默认等于发行总量(total)
@@ -180,12 +180,11 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
         if (coupon.getTotal() != null && coupon.getTotal() > 100000) {
             throw new BusinessException("发行总量最大不能超过 100,000 张");
         }
-        if (coupon.getType() != null && coupon.getType() == 2) {
-            if (coupon.getAmount() == null || coupon.getAmount().compareTo(new java.math.BigDecimal("0.99")) > 0) {
-                throw new BusinessException("折扣率不能大于 0.99");
-            }
+        if (coupon.getType() != null && coupon.getType() == 2
+                && (coupon.getAmount() == null || coupon.getAmount().compareTo(new java.math.BigDecimal("0.99")) > 0)) {
+            throw new BusinessException("折扣率不能大于 0.99");
         }
-        
+
         Coupon existingCoupon = this.getById(id);
         if (existingCoupon == null) {
             throw new BusinessException(ResultCode.NOT_FOUND);

@@ -247,7 +247,7 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product>
         if (query.getShopId() == null && StringUtils.hasText(query.getShopIds())) {
             java.util.List<Long> ids = new java.util.ArrayList<>();
             for (String s : query.getShopIds().split(",")) {
-                try { ids.add(Long.parseLong(s.trim())); } catch (NumberFormatException ignored) {}
+                try { ids.add(Long.parseLong(s.trim())); } catch (NumberFormatException ignored) { /* 非法数值跳过 */ }
             }
             if (!ids.isEmpty()) {
                 w.in(Product::getShopId, ids);
@@ -460,7 +460,7 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product>
         if (tagIdsStr != null && !tagIdsStr.isEmpty()) {
             List<Long> tagIds = new java.util.ArrayList<>();
             for (String s : tagIdsStr) {
-                try { tagIds.add(Long.parseLong(s)); } catch (NumberFormatException ignored) {}
+                try { tagIds.add(Long.parseLong(s)); } catch (NumberFormatException ignored) { /* 非法数值跳过 */ }
             }
             if (!tagIds.isEmpty()) {
                 List<Long> productIds = productTagMapper.selectProductIdsByTagIds(tagIds);
@@ -480,7 +480,7 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product>
                 for (Long id : cfIds) {
                     if (!result.contains(id)) result.add(id);
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) { /* CF推荐查询失败不影响主流程 */ }
         }
 
         return result;

@@ -29,6 +29,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.ZoneId;
 import java.util.*;
 
 /**
@@ -160,7 +161,7 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
                 // 商家虽然同意了，但现在还不能直接退钱。必须让退单进入等待环节，等用户把货找快递寄回来。
                 refund.setStatus(3); // 3: 待用户退货
                 refund.setAuditUserId(operatorId);
-                refund.setAuditTime(LocalDateTime.now());
+                refund.setAuditTime(LocalDateTime.now(ZoneId.systemDefault()));
                 refund.setAuditRemark(auditRemark);
                 this.updateById(refund);
 
@@ -184,7 +185,7 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
                 // 更新退款工单状态为已完成(1)
                 refund.setStatus(1);
                 refund.setAuditUserId(operatorId);
-                refund.setAuditTime(LocalDateTime.now());
+                refund.setAuditTime(LocalDateTime.now(ZoneId.systemDefault()));
                 refund.setAuditRemark(auditRemark);
                 this.updateById(refund);
 
@@ -212,7 +213,7 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
             // 1. 退单盖上“已拒绝”的印章
             refund.setStatus(2); // 审核拒绝
             refund.setAuditUserId(operatorId);
-            refund.setAuditTime(LocalDateTime.now());
+            refund.setAuditTime(LocalDateTime.now(ZoneId.systemDefault()));
             refund.setAuditRemark(auditRemark);
             this.updateById(refund);
 
@@ -245,7 +246,7 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
 
         refund.setReturnCourierCompany(courierCompany);
         refund.setReturnTrackingNumber(trackingNumber.trim());
-        refund.setReturnTime(LocalDateTime.now());
+        refund.setReturnTime(LocalDateTime.now(ZoneId.systemDefault()));
         refund.setStatus(4); // 待商家确认收货
         this.updateById(refund);
 
@@ -325,7 +326,7 @@ public class RefundServiceImpl extends ServiceImpl<RefundMapper, Refund> impleme
         refund.setReceived(1);
         refund.setStatus(1);     // 已退
         refund.setAuditUserId(operatorId);
-        refund.setAuditTime(LocalDateTime.now());
+        refund.setAuditTime(LocalDateTime.now(ZoneId.systemDefault()));
         refund.setAuditRemark(reason);
         this.save(refund);
 

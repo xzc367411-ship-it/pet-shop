@@ -43,71 +43,27 @@ public class StatsServiceImpl implements StatsService {
 
     @Override
     public Map<String, Object> getKpi() {
-        // 1) 鉴权与身份识别：判断当前是超级管理员还是普通商家。
-        // 如果是商家，只能看到自己名下店铺的数据（通过 ownershipChecker 获取 shopIds）。
         List<Long> shopIds = ownershipChecker.myShopIds();
-        Map<String, Object> data = new HashMap<>();
-
-        // 如果是商家，但是他名下一家店都没有，那就直接返回一堆 0 鸭蛋，没必要查数据库了。
+        // 商家但名下没店 → 直接返回零值
         if (shopIds != null && shopIds.isEmpty()) {
-            data.put("todayRevenue", BigDecimal.ZERO);
-            data.put("todayOrders", 0);
-            data.put("totalUsers", 0L);
-            data.put("activeProducts", 0L);
-            return data;
+            return emptyKpiResult();
         }
 
-        // 2) 统计【今日营收】和【今日有效订单数】
-        // 抓取今天零点以后的所有非取消状态（>=0）的有效订单
-        LocalDateTime todayStart = LocalDate.now().atStartOfDay();
-        LambdaQueryWrapper<Order> orderWrapper = new LambdaQueryWrapper<>();
-        orderWrapper.ge(Order::getCreateTime, todayStart).ge(Order::getStatus, 0);
-        if (shopIds != null) {
-            orderWrapper.in(Order::getShopId, shopIds);
-        }
-        List<Order> todayOrdersList = orderMapper.selectList(orderWrapper);
+        // 统计今日营收与有效订单数
+        BigDecimal[] todayStats = computeTodayRevenue(shopIds);
+        BigDecimal todayRevenue = todayStats[0];
+        int todayOrders = (int) todayStats[1].intValue();
 
-        // 利用 Stream 流把每一单的实付金额累加起来，这就是今日总营收
-        BigDecimal todayRevenue = todayOrdersList.stream()
-                .map(o -> o.getPayAmount() != null ? o.getPayAmount() : (o.getTotalAmount() != null ? o.getTotalAmount() : BigDecimal.ZERO))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        int todayOrders = todayOrdersList.size();
-
+        // Demo 兜底：无真实订单时展示演示数据
         if (shopIds == null && todayOrders == 0) {
             todayRevenue = new BigDecimal("2410.00");
             todayOrders = 4;
         }
 
-        Long totalUsers;
-        if (shopIds == null) {
-            totalUsers = userMapper.selectCount(new LambdaQueryWrapper<User>().eq(User::getStatus, 1));
-            if (totalUsers == null || totalUsers == 0) {
-                totalUsers = userMapper.selectCount(null);
-            }
-            if (totalUsers == null || totalUsers == 0) {
-                totalUsers = 810L;
-            }
-        } else {
-            List<Order> merchantOrders = orderMapper.selectList(new LambdaQueryWrapper<Order>().in(Order::getShopId, shopIds));
-            totalUsers = merchantOrders.stream().map(Order::getUserId).filter(Objects::nonNull).distinct().count();
-        }
+        Long totalUsers = computeTotalUsers(shopIds);
+        Long activeProducts = computeActiveProducts(shopIds);
 
-        Long activeProducts;
-        if (shopIds == null) {
-            activeProducts = productMapper.selectCount(new LambdaQueryWrapper<Product>().eq(Product::getStatus, 1));
-            if (activeProducts == null || activeProducts == 0) {
-                activeProducts = productMapper.selectCount(null);
-            }
-            if (activeProducts == null || activeProducts == 0) {
-                activeProducts = 256L;
-            }
-        } else {
-            activeProducts = productMapper.selectCount(new LambdaQueryWrapper<Product>().in(Product::getShopId, shopIds).eq(Product::getStatus, 1));
-            if (activeProducts == null) {
-                activeProducts = 0L;
-            }
-        }
-
+        Map<String, Object> data = new HashMap<>();
         data.put("todayRevenue", todayRevenue);
         data.put("todayOrders", todayOrders);
         data.put("totalUsers", totalUsers);
@@ -115,9 +71,60 @@ public class StatsServiceImpl implements StatsService {
         return data;
     }
 
+    private Map<String, Object> emptyKpiResult() {
+        Map<String, Object> data = new HashMap<>();
+        data.put("todayRevenue", BigDecimal.ZERO);
+        data.put("todayOrders", 0);
+        data.put("totalUsers", 0L);
+        data.put("activeProducts", 0L);
+        return data;
+    }
+
+    /** 统计今日营收(BigDecimal)和有效订单数(int)，返回 [revenue, orderCount] */
+    private BigDecimal[] computeTodayRevenue(List<Long> shopIds) {
+        LocalDateTime todayStart = LocalDate.now().atStartOfDay();
+        LambdaQueryWrapper<Order> orderWrapper = new LambdaQueryWrapper<>();
+        orderWrapper.ge(Order::getCreateTime, todayStart).ge(Order::getStatus, 0);
+        if (shopIds != null) {
+            orderWrapper.in(Order::getShopId, shopIds);
+        }
+        List<Order> todayOrdersList = orderMapper.selectList(orderWrapper);
+        BigDecimal todayRevenue = todayOrdersList.stream()
+                .map(o -> o.getPayAmount() != null ? o.getPayAmount()
+                        : (o.getTotalAmount() != null ? o.getTotalAmount() : BigDecimal.ZERO))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        return new BigDecimal[]{todayRevenue, BigDecimal.valueOf(todayOrdersList.size())};
+    }
+
+    private Long computeTotalUsers(List<Long> shopIds) {
+        if (shopIds == null) {
+            Long totalUsers = userMapper.selectCount(new LambdaQueryWrapper<User>().eq(User::getStatus, 1));
+            if (totalUsers == null || totalUsers == 0) {
+                totalUsers = userMapper.selectCount(null);
+            }
+            return (totalUsers == null || totalUsers == 0) ? 810L : totalUsers;
+        }
+        List<Order> merchantOrders = orderMapper.selectList(
+                new LambdaQueryWrapper<Order>().in(Order::getShopId, shopIds));
+        return merchantOrders.stream().map(Order::getUserId).filter(Objects::nonNull).distinct().count();
+    }
+
+    private Long computeActiveProducts(List<Long> shopIds) {
+        if (shopIds == null) {
+            Long activeProducts = productMapper.selectCount(
+                    new LambdaQueryWrapper<Product>().eq(Product::getStatus, 1));
+            if (activeProducts == null || activeProducts == 0) {
+                activeProducts = productMapper.selectCount(null);
+            }
+            return (activeProducts == null || activeProducts == 0) ? 256L : activeProducts;
+        }
+        Long activeProducts = productMapper.selectCount(
+                new LambdaQueryWrapper<Product>().in(Product::getShopId, shopIds).eq(Product::getStatus, 1));
+        return activeProducts != null ? activeProducts : 0L;
+    }
+
     @Override
     public Map<String, Object> getSalesTrend(Integer days) {
-        // 1) 默认查询最近 7 天的走势
         if (days == null || days <= 0) days = 7;
         List<String> dates = new ArrayList<>();
         List<Integer> orderCounts = new ArrayList<>();
@@ -125,24 +132,14 @@ public class StatsServiceImpl implements StatsService {
 
         DateTimeFormatter dtf = DateTimeFormatter.ofPattern("MM-dd");
         LocalDate now = LocalDate.now();
-
-        // 2) 身份隔离：没店铺的商家直接返回一堆 0，不要走下面的复杂逻辑
         List<Long> shopIds = ownershipChecker.myShopIds();
+
+        // 商家没店铺 → 返回零值
         if (shopIds != null && shopIds.isEmpty()) {
-            for (int i = days - 1; i >= 0; i--) {
-                dates.add(now.minusDays(i).format(dtf));
-                orderCounts.add(0);
-                revenues.add(BigDecimal.ZERO);
-            }
-            Map<String, Object> res = new HashMap<>();
-            res.put("dates", dates);
-            res.put("orderCounts", orderCounts);
-            res.put("revenues", revenues);
-            return res;
+            return buildEmptyTrendResult(dates, orderCounts, revenues, dtf, now, days);
         }
 
-        // 3) 高效查询：去订单表里一次性把这几天内的有效订单全部捞出来，然后在内存里按天做归类累加。
-        // 这样比写复杂的 SQL GROUP BY 更好维护，且能兼容不同的数据库方言。
+        // 一次性查询该时段内所有有效订单
         LocalDateTime startTime = now.minusDays(days - 1).atStartOfDay();
         LambdaQueryWrapper<Order> query = new LambdaQueryWrapper<>();
         query.ge(Order::getCreateTime, startTime).ge(Order::getStatus, 0);
@@ -150,36 +147,66 @@ public class StatsServiceImpl implements StatsService {
             query.in(Order::getShopId, shopIds);
         }
         List<Order> allOrders = orderMapper.selectList(query);
-
         boolean hasRealData = (shopIds != null) || !allOrders.isEmpty();
 
-        // 【Demo 兜底机制】：如果是刚部署的系统（全平台没有真实订单），为了让大盘折线图好看点，塞一组假数据作为演示。一旦有了真实订单，就会自动切换。
-        int[] demoOrders = {2, 3, 5, 2, 6, 8, 4, 5, 7, 3, 6, 9, 5, 4, 6, 8, 5, 7, 4, 6, 5, 8, 7, 9, 6, 5, 8, 7, 6, 4};
-        double[] demoRevs = {1200, 1800, 3100, 1500, 3800, 5200, 2410, 3200, 4500, 1900, 3700, 5800, 3100, 2600, 3900, 5100, 3200, 4400, 2500, 3800, 3100, 5000, 4300, 5900, 3800, 3100, 4900, 4200, 3600, 2410};
-
-        for (int i = days - 1; i >= 0; i--) {
-            LocalDate d = now.minusDays(i);
-            dates.add(d.format(dtf));
-
-            if (hasRealData) {
-                long count = allOrders.stream().filter(o -> o.getCreateTime() != null && o.getCreateTime().toLocalDate().equals(d)).count();
-                BigDecimal rev = allOrders.stream().filter(o -> o.getCreateTime() != null && o.getCreateTime().toLocalDate().equals(d))
-                        .map(o -> o.getPayAmount() != null ? o.getPayAmount() : (o.getTotalAmount() != null ? o.getTotalAmount() : BigDecimal.ZERO))
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
-                orderCounts.add((int) count);
-                revenues.add(rev);
-            } else {
-                int idx = (days - 1 - i) % demoOrders.length;
-                orderCounts.add(demoOrders[idx]);
-                revenues.add(BigDecimal.valueOf(demoRevs[idx]));
-            }
-        }
+        // 按天迭代聚合
+        fillTrendData(dates, orderCounts, revenues, dtf, now, days, allOrders, hasRealData);
 
         Map<String, Object> res = new HashMap<>();
         res.put("dates", dates);
         res.put("orderCounts", orderCounts);
         res.put("revenues", revenues);
         return res;
+    }
+
+    private Map<String, Object> buildEmptyTrendResult(List<String> dates, List<Integer> orderCounts,
+                                                       List<BigDecimal> revenues, DateTimeFormatter dtf,
+                                                       LocalDate now, int days) {
+        for (int i = days - 1; i >= 0; i--) {
+            dates.add(now.minusDays(i).format(dtf));
+            orderCounts.add(0);
+            revenues.add(BigDecimal.ZERO);
+        }
+        Map<String, Object> res = new HashMap<>();
+        res.put("dates", dates);
+        res.put("orderCounts", orderCounts);
+        res.put("revenues", revenues);
+        return res;
+    }
+
+    /** 按天迭代聚合：有真实数据则从订单列表统计，否则使用 demo 兜底数据 */
+    private void fillTrendData(List<String> dates, List<Integer> orderCounts, List<BigDecimal> revenues,
+                               DateTimeFormatter dtf, LocalDate now, int days, List<Order> allOrders,
+                               boolean hasRealData) {
+        int[] demoOrders = {2, 3, 5, 2, 6, 8, 4, 5, 7, 3, 6, 9, 5, 4, 6, 8, 5, 7, 4, 6, 5, 8, 7, 9, 6, 5, 8, 7, 6, 4};
+        double[] demoRevs = {1200, 1800, 3100, 1500, 3800, 5200, 2410, 3200, 4500, 1900, 3700, 5800, 3100, 2600, 3900, 5100, 3200, 4400, 2500, 3800, 3100, 5000, 4300, 5900, 3800, 3100, 4900, 4200, 3600, 2410};
+
+        for (int i = days - 1; i >= 0; i--) {
+            LocalDate d = now.minusDays(i);
+            dates.add(d.format(dtf));
+            if (hasRealData) {
+                aggregateDayFromOrders(orderCounts, revenues, allOrders, d);
+            } else {
+                int idx = (days - 1 - i) % demoOrders.length;
+                orderCounts.add(demoOrders[idx]);
+                revenues.add(BigDecimal.valueOf(demoRevs[idx]));
+            }
+        }
+    }
+
+    /** 从已查询的订单列表中聚合某一天的订单量和营收 */
+    private void aggregateDayFromOrders(List<Integer> orderCounts, List<BigDecimal> revenues,
+                                        List<Order> allOrders, LocalDate d) {
+        long count = allOrders.stream()
+                .filter(o -> o.getCreateTime() != null && o.getCreateTime().toLocalDate().equals(d))
+                .count();
+        BigDecimal rev = allOrders.stream()
+                .filter(o -> o.getCreateTime() != null && o.getCreateTime().toLocalDate().equals(d))
+                .map(o -> o.getPayAmount() != null ? o.getPayAmount()
+                        : (o.getTotalAmount() != null ? o.getTotalAmount() : BigDecimal.ZERO))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        orderCounts.add((int) count);
+        revenues.add(rev);
     }
 
     @Override
@@ -241,45 +268,63 @@ public class StatsServiceImpl implements StatsService {
             return new ArrayList<>();
         }
 
-        List<User> users;
-        if (shopIds != null) {
-            List<Order> merchantOrders = orderMapper.selectList(new LambdaQueryWrapper<Order>().in(Order::getShopId, shopIds));
-            Set<Long> userIds = merchantOrders.stream().map(Order::getUserId).filter(Objects::nonNull).collect(Collectors.toSet());
-            if (userIds.isEmpty()) {
-                users = new ArrayList<>();
-            } else {
-                users = userMapper.selectBatchIds(userIds);
-            }
+        List<User> users = loadUsersForShopScope(shopIds);
+        List<MembershipLevel> levels = membershipLevelMapper.selectList(null);
+        Map<Long, String> levelNameMap = levels.stream()
+                .collect(Collectors.toMap(MembershipLevel::getId, MembershipLevel::getName));
+
+        Map<String, Long> countByLevelName = initLevelCountMap(levels);
+        if (shopIds == null && users.isEmpty()) {
+            applyDemoMemberData(countByLevelName);
         } else {
-            users = userMapper.selectList(null);
+            countUsersByLevel(users, levelNameMap, countByLevelName);
         }
 
-        List<MembershipLevel> levels = membershipLevelMapper.selectList(null);
-        Map<Long, String> levelNameMap = levels.stream().collect(Collectors.toMap(MembershipLevel::getId, MembershipLevel::getName));
+        return buildLevelResultList(countByLevelName);
+    }
 
+    /** 根据 shopIds 加载用户列表：管理员加载全部，商家加载名下客户 */
+    private List<User> loadUsersForShopScope(List<Long> shopIds) {
+        if (shopIds == null) {
+            return userMapper.selectList(null);
+        }
+        List<Order> merchantOrders = orderMapper.selectList(
+                new LambdaQueryWrapper<Order>().in(Order::getShopId, shopIds));
+        Set<Long> userIds = merchantOrders.stream().map(Order::getUserId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        return userIds.isEmpty() ? new ArrayList<>() : userMapper.selectBatchIds(userIds);
+    }
+
+    private Map<String, Long> initLevelCountMap(List<MembershipLevel> levels) {
         Map<String, Long> countByLevelName = new LinkedHashMap<>();
         countByLevelName.put("非会员", 0L);
         for (MembershipLevel l : levels) {
             countByLevelName.put(l.getName(), 0L);
         }
+        return countByLevelName;
+    }
 
-        if (shopIds == null && users.isEmpty()) {
-            countByLevelName.put("非会员", 200L);
-            countByLevelName.put("普通", 500L);
-            countByLevelName.put("银卡", 80L);
-            countByLevelName.put("金卡", 30L);
-        } else {
-            for (User u : users) {
-                Long lid = u.getMemberLevelId();
-                if (lid == null || lid <= 0 || !levelNameMap.containsKey(lid)) {
-                    countByLevelName.put("非会员", countByLevelName.get("非会员") + 1);
-                } else {
-                    String name = levelNameMap.get(lid);
-                    countByLevelName.put(name, countByLevelName.getOrDefault(name, 0L) + 1);
-                }
+    private void applyDemoMemberData(Map<String, Long> countByLevelName) {
+        countByLevelName.put("非会员", 200L);
+        countByLevelName.put("普通", 500L);
+        countByLevelName.put("银卡", 80L);
+        countByLevelName.put("金卡", 30L);
+    }
+
+    private void countUsersByLevel(List<User> users, Map<Long, String> levelNameMap,
+                                   Map<String, Long> countByLevelName) {
+        for (User u : users) {
+            Long lid = u.getMemberLevelId();
+            if (lid == null || lid <= 0 || !levelNameMap.containsKey(lid)) {
+                countByLevelName.merge("非会员", 1L, Long::sum);
+            } else {
+                String name = levelNameMap.get(lid);
+                countByLevelName.merge(name, 1L, Long::sum);
             }
         }
+    }
 
+    private List<Map<String, Object>> buildLevelResultList(Map<String, Long> countByLevelName) {
         List<Map<String, Object>> list = new ArrayList<>();
         for (Map.Entry<String, Long> entry : countByLevelName.entrySet()) {
             if (entry.getValue() > 0 || list.size() < 4) {
@@ -349,7 +394,7 @@ public class StatsServiceImpl implements StatsService {
         for (int i = days - 1; i >= 0; i--) {
             Map<String, Object> item = new HashMap<>();
             item.put("date", now.minusDays(i).format(dtf));
-            item.put("revenue", BigDecimal.valueOf(demos[i % demos.length] + (i * 100)));
+            item.put("revenue", BigDecimal.valueOf(demos[i % demos.length] + (i * 100L)));
             item.put("newUsers", (long) (3 + i % 5));
             item.put("operationCount", (long) (10 + i % 15));
             list.add(item);

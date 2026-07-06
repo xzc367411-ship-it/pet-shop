@@ -24,6 +24,10 @@ public class CollaborativeFilteringServiceImpl implements CollaborativeFiltering
     /** 防止定时任务与手动触发并发跑批（会互相清表） */
     private final AtomicBoolean running = new AtomicBoolean(false);
 
+    private static final String KEY_USER_ID = "user_id";
+    private static final String KEY_PRODUCT_ID = "product_id";
+    private static final String KEY_SCORE = "score";
+
     @Override
     @Transactional
     public void runCollaborativeFilteringBatch() {
@@ -47,9 +51,9 @@ public class CollaborativeFilteringServiceImpl implements CollaborativeFiltering
             Map<Long, Map<Long, Double>> userItemMap = new HashMap<>();
             Map<Long, Map<Long, Double>> itemUserMap = new HashMap<>();
             for (Map<String, Object> row : rows) {
-                Long userId = ((Number) row.get("user_id")).longValue();
-                Long itemId = ((Number) row.get("product_id")).longValue();
-                Double score = ((Number) row.get("score")).doubleValue();
+                Long userId = ((Number) row.get(KEY_USER_ID)).longValue();
+                Long itemId = ((Number) row.get(KEY_PRODUCT_ID)).longValue();
+                Double score = ((Number) row.get(KEY_SCORE)).doubleValue();
                 userItemMap.computeIfAbsent(userId, k -> new HashMap<>()).put(itemId, score);
                 itemUserMap.computeIfAbsent(itemId, k -> new HashMap<>()).put(userId, score);
             }
@@ -84,12 +88,12 @@ public class CollaborativeFilteringServiceImpl implements CollaborativeFiltering
 
         List<Object[]> args = new ArrayList<>();
         for (Map<String, Object> row : agg) {
-            Object scoreObj = row.get("score");
+            Object scoreObj = row.get(KEY_SCORE);
             if (scoreObj == null) continue;
             double score = ((Number) scoreObj).doubleValue();
             if (score <= 0) continue;
-            Long userId = ((Number) row.get("user_id")).longValue();
-            Long productId = ((Number) row.get("product_id")).longValue();
+            Long userId = ((Number) row.get(KEY_USER_ID)).longValue();
+            Long productId = ((Number) row.get(KEY_PRODUCT_ID)).longValue();
             args.add(new Object[]{IdWorker.getId(), userId, productId, score});
         }
         if (!args.isEmpty()) {
@@ -193,13 +197,14 @@ public class CollaborativeFilteringServiceImpl implements CollaborativeFiltering
         Map<Long, Set<Long>> purchasedMap = new HashMap<>();
         List<Map<String, Object>> buyRows = jdbcTemplate.queryForList("SELECT user_id, product_id FROM user_behavior WHERE behavior_type = 4 AND deleted = 0");
         for (Map<String, Object> row : buyRows) {
-            Long userId = ((Number) row.get("user_id")).longValue();
-            Long itemId = ((Number) row.get("product_id")).longValue();
+            Long userId = ((Number) row.get(KEY_USER_ID)).longValue();
+            Long itemId = ((Number) row.get(KEY_PRODUCT_ID)).longValue();
             purchasedMap.computeIfAbsent(userId, k -> new HashSet<>()).add(itemId);
         }
 
-        for (Long userId : userItemMap.keySet()) {
-            Map<Long, Double> history = userItemMap.get(userId);
+        for (Map.Entry<Long, Map<Long, Double>> userEntry : userItemMap.entrySet()) {
+            Long userId = userEntry.getKey();
+            Map<Long, Double> history = userEntry.getValue();
             Set<Long> purchasedSet = purchasedMap.getOrDefault(userId, Collections.emptySet());
 
             // 收集该用户所有候选商品的预测得分

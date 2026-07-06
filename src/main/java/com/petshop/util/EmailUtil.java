@@ -1,5 +1,6 @@
 package com.petshop.util;
 
+import com.petshop.common.BusinessException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -36,7 +37,7 @@ public class EmailUtil {
 
             mailSender.send(message);
         } catch (MessagingException e) {
-            throw new RuntimeException("邮件发送失败，请稍后重试", e);
+            throw new BusinessException("邮件发送失败，请稍后重试");
         }
     }
 

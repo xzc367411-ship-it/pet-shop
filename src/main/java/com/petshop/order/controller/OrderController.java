@@ -76,8 +76,8 @@ public class OrderController {
         // 订单id为雪花ID，前端以字符串回传，需逐个转 Long（直接强转 List<Long> 会因泛型擦除在遍历时抛 ClassCastException）
         Object rawIds = body.get("orderIds");
         List<Long> orderIds = new java.util.ArrayList<>();
-        if (rawIds instanceof List) {
-            for (Object o : (List<?>) rawIds) {
+        if (rawIds instanceof List<?> list) {
+            for (Object o : list) {
                 if (o != null) orderIds.add(toLong(o, null));
             }
         }
@@ -147,7 +147,7 @@ public class OrderController {
 
     private Long toLong(Object v, Long defaultValue) {
         if (v == null) return defaultValue;
-        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Number num) return num.longValue();
         try {
             return Long.parseLong(v.toString());
         } catch (NumberFormatException e) {
@@ -157,7 +157,7 @@ public class OrderController {
 
     private Integer toInteger(Object v, Integer defaultValue) {
         if (v == null) return defaultValue;
-        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Number num) return num.intValue();
         try {
             return Integer.parseInt(v.toString());
         } catch (NumberFormatException e) {
